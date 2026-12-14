@@ -18,9 +18,25 @@ import {
 import axios from 'axios';
 import samvyo from './lib/rnsdk.cjs.js';
 import {RTCView} from 'react-native-webrtc';
+import {reduceJoinPhase, initialJoinPhase} from './joinPhase';
 
 const App = () => {
   const [callStatus, setCallStatus] = useState('');
+  // Join phase: joinRoom() resolves when the join is SENT, so "waiting room" / "in the call" come
+  // from SDK events (joinPhase.js). The ref lets listeners attached once per SDK see the latest.
+  const [joinPhase, setJoinPhase] = useState(initialJoinPhase);
+  const joinPhaseRef = useRef(initialJoinPhase);
+  const dispatchJoin = event => {
+    const next = reduceJoinPhase(joinPhaseRef.current, event);
+    if (next === joinPhaseRef.current) {
+      return;
+    }
+    joinPhaseRef.current = next;
+    setJoinPhase(next);
+    if (next.status !== null) {
+      setCallStatus(next.status);
+    }
+  };
   // EVENT rooms: { count, participantTotal } from the SDK's viewerCount event.
   const [viewerInfo, setViewerInfo] = useState(null);
   // Lifecycle listeners (join refusal, room close, …) are attached once per
@@ -345,7 +361,7 @@ const App = () => {
       };
 
       console.log('Room params', roomParams);
-      setCallStatus('Joining room...');
+      dispatchJoin({type: 'joinSent'});
 
       console.log('Joining room with SDK');
       console.log('SDK instance', sdkInstanceRef.current);
@@ -657,10 +673,18 @@ const App = () => {
       }
 
       attachCallLifecycleListeners(sdkInstanceRef.current);
-      await sdkInstanceRef.current.joinRoom(roomParams);
+      const joinResult = await sdkInstanceRef.current.joinRoom(roomParams);
 
-      console.log('Room joined successfully');
-      setCallStatus('Call started successfully!');
+      // joinRoom() resolves when the join is SENT. "Call started" is shown on joinSuccess
+      // (joinPhase.js); a locked / not-started room shows the waiting view (joinWaiting).
+      console.log('Join sent', joinResult);
+      if (joinResult && joinResult.success === false) {
+        dispatchJoin({type: 'reset'});
+        if (joinResult.code !== 'ABORTED') {
+          setCallStatus(`Could not join: ${joinResult.reason || joinResult.code}`);
+        }
+        return;
+      }
 
       // Seed AI state from the SDK's own getters/requests right after join —
       // a panel that mounts after something already happened must not show
@@ -671,6 +695,7 @@ const App = () => {
       }
     } catch (err) {
       console.log('Join room error', err);
+      dispatchJoin({type: 'reset'});
       setCallStatus('Failed to join room.');
       Alert.alert('Error', err.message || 'Failed to join');
     }
@@ -698,6 +723,7 @@ const App = () => {
   // One place that tears the call UI down: leave, moderator close, a final
   // join refusal, terminalClose and sessionExpired all end here.
   const resetCallUi = status => {
+    dispatchJoin({type: 'reset'});
     setPeers(new Map());
     setScreenShares(new Map());
     setHandRaised(false);
@@ -745,14 +771,28 @@ const App = () => {
 
     sdk.on('joinRejected', ({reason, code, retryAfterMs}) => {
       console.log('Join rejected', {reason, code, retryAfterMs});
-      setCallStatus(`Join refused: ${code || reason}`);
+      dispatchJoin({type: 'joinRejected', code, reason});
     });
     sdk.on('joinRetryScheduled', ({reason, attempt, maxRetries, delayMs}) => {
-      setCallStatus(
-        `Join refused (${reason}) — retry ${attempt}/${maxRetries} in ${Math.round(
+      dispatchJoin({
+        type: 'joinRetryScheduled',
+        status: `Join refused (${reason}) — retry ${attempt}/${maxRetries} in ${Math.round(
           (delayMs || 0) / 1000,
         )}s`,
-      );
+      });
+    });
+    // Waiting room (locked / not started): the join was sent and is held; the wait ends with
+    // joinSuccess (admission), authenticationRequested (a moderator is asked), a refusal or a leave.
+    sdk.on('joinWaiting', ({reason, text}) => {
+      console.log('Join waiting', {reason, text});
+      dispatchJoin({type: 'joinWaiting', text});
+    });
+    sdk.on('authenticationRequested', () => {
+      dispatchJoin({type: 'authenticationRequested'});
+    });
+    sdk.on('joinSuccess', ({roomMode} = {}) => {
+      console.log('Join success', {roomMode});
+      dispatchJoin({type: 'joinSuccess'});
     });
     sdk.on('joinFailed', ({reason, code, retriable, attempts, message}) => {
       console.log('Join failed', {reason, code, retriable, attempts, message});
@@ -2127,6 +2167,17 @@ const App = () => {
               </>
             )}
           </View>
+          {joinPhase.phase === 'waiting' && (
+            <View style={styles.waitingBox}>
+              <Text style={styles.waitingTitle}>Waiting…</Text>
+              <Text style={styles.waitingText}>{joinPhase.waitText}</Text>
+              <TouchableOpacity
+                style={[styles.button, styles.secondaryButton]}
+                onPress={leaveRoom}>
+                <Text style={styles.buttonText}>Leave</Text>
+              </TouchableOpacity>
+            </View>
+          )}
           <Text style={styles.statusText}>{callStatus}</Text>
           {viewerInfo && (
             <Text style={styles.statusText}>
@@ -2938,6 +2989,24 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     fontWeight: '600',
+  },
+  waitingBox: {
+    marginTop: 16,
+    padding: 16,
+    borderRadius: 8,
+    backgroundColor: '#fff7e0',
+    alignItems: 'center',
+  },
+  waitingTitle: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#5c4400',
+  },
+  waitingText: {
+    marginVertical: 8,
+    fontSize: 16,
+    textAlign: 'center',
+    color: '#5c4400',
   },
   statusText: {
     marginTop: 16,
