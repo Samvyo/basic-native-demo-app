@@ -1673,6 +1673,20 @@ const App = () => {
     }
   };
 
+  // Moderator control: lock or unlock the room. The SDK answers right away and emits
+  // `roomLockStatusChanged` (handled above), which flips `roomLocked`.
+  const toggleRoomLock = () => {
+    if (!sdkInstanceRef.current) {
+      return;
+    }
+    const response = roomLocked
+      ? sdkInstanceRef.current.unlockRoom()
+      : sdkInstanceRef.current.lockRoom();
+    if (response?.success === false) {
+      Alert.alert('Room Lock', response?.reason || 'Unable to change the room lock');
+    }
+  };
+
   const startTranscriptionSession = async () => {
     if (!sdkInstanceRef.current) {
       return;
@@ -2280,6 +2294,36 @@ const App = () => {
                   {isRecording ? 'Stop Recording' : 'Start Recording'}
                 </Text>
               </TouchableOpacity>
+
+              {isModeratorRole && (
+                <TouchableOpacity
+                  style={[
+                    styles.mediaButton,
+                    roomLocked && styles.activeMediaButton,
+                  ]}
+                  onPress={toggleRoomLock}>
+                  <Text style={styles.mediaButtonText}>
+                    {roomLocked ? 'Unlock Room' : 'Lock Room'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {isModeratorRole && (
+                <TouchableOpacity
+                  style={[
+                    styles.mediaButton,
+                    transcriptionActive && styles.activeMediaButton,
+                  ]}
+                  onPress={
+                    transcriptionActive
+                      ? stopTranscriptionSession
+                      : startTranscriptionSession
+                  }>
+                  <Text style={styles.mediaButtonText}>
+                    {transcriptionActive ? 'Stop Transcription' : 'Start Transcription'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
 
