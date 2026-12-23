@@ -14,9 +14,38 @@ import {
   TouchableOpacity,
   Modal,
   Switch,
+  Settings,
 } from 'react-native';
 import axios from 'axios';
 import samvyo from './lib/rnsdk.cjs.js';
+// Local iOS bench only: `-samvyoSfuMode always` (devicectl launch argument) passes RN's `sfuMode` to init + joinRoom,
+// so the phone lands in the same room mode as the bench's browser peer. Unset on a normal launch: the SDK's default.
+const BENCH_SFU_MODE = Platform.OS === 'ios' ? Settings.get('samvyoSfuMode') || null : null;
+// Local iOS bench only: `-samvyoLogSink 1` also sends console.log / info / warn / error (the app's and the RN SDK's)
+// to the Mac's bench log sink (~/samvyo-media/livetest/rnlog-sink.py) — RN 0.77+ no longer streams JS logs to Metro,
+// and a Release build drops them. Unset on a normal launch: nothing changes.
+if (Platform.OS === 'ios' && String(Settings.get('samvyoLogSink') || '') === '1') {
+  const sinkUrl = 'http://Samvyos-MacBook-Pro.local:5402/log';
+  let buffer = [];
+  const text = v => {
+    if (typeof v === 'string') return v;
+    if (v instanceof Error) return `${v.name}: ${v.message}`;
+    try { return JSON.stringify(v); } catch (_) { return String(v); }
+  };
+  ['log', 'info', 'warn', 'error'].forEach(level => {
+    const original = console[level];
+    console[level] = (...args) => {
+      try { buffer.push(`${new Date().toISOString().slice(11, 23)} ${level.toUpperCase()} ${args.map(text).join(' ').slice(0, 4000)}`); } catch (_) {}
+      original.apply(console, args);
+    };
+  });
+  setInterval(() => {
+    if (!buffer.length) return;
+    const body = buffer.join('\n');
+    buffer = [];
+    fetch(sinkUrl, {method: 'POST', headers: {'Content-Type': 'text/plain'}, body}).catch(() => {});
+  }, 500);
+}
 import {RTCView} from 'react-native-webrtc';
 
 const App = () => {
@@ -27,8 +56,8 @@ const App = () => {
   // SDK instance, BEFORE joinRoom, so events fired during the join are seen.
   const lifecycleAttachedRef = useRef(null);
   const callListenersAttachedRef = useRef(null);
-  const [roomId, setRoomId] = useState('');
-  const [peerName, setPeerName] = useState('peer-1');
+  const [roomId, setRoomId] = useState((Platform.OS === 'ios' && Settings.get('samvyoRoom')) || ''); // DEBUG (test hook, local iOS bench): `-samvyoRoom <id>`
+  const [peerName, setPeerName] = useState((Platform.OS === 'ios' && Settings.get('samvyoName')) || 'peer-1'); // DEBUG (test hook, lane A rows): `-samvyoName <name>`
   const sdkInstanceRef = useRef(null);
   let sdkInstance = null;
 
@@ -53,7 +82,7 @@ const App = () => {
   const [isRoomInitialized, setIsRoomInitialized] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [roomType, setRoomType] = useState('conferencing');
-  const [participantRole, setParticipantRole] = useState('moderator');
+  const [participantRole, setParticipantRole] = useState((Platform.OS === 'ios' && Settings.get('samvyoRole')) || 'moderator'); // DEBUG (test hook, lane A rows): `-samvyoRole participant`
   const [handRaised, setHandRaised] = useState(false);
   const [handRaiseEvents, setHandRaiseEvents] = useState([]);
   const [recentReactions, setRecentReactions] = useState([]);
@@ -149,6 +178,46 @@ const App = () => {
     console.log('App initialized, fetching devices');
     getAllDevices();
   }, []);
+
+  // Local iOS bench only: launched with `-samvyoAutoJoin 1` (devicectl launch argument → iOS user defaults → RN
+  // Settings), the app runs Init then Start Call by itself, like a tap on each — the bench has no hands on the phone.
+  // A normal launch has no such setting and nothing changes.
+  const benchAutoJoinRef = useRef(Platform.OS === 'ios' && String(Settings.get('samvyoAutoJoin') || '') === '1');
+  const benchStartedRef = useRef(false);
+  useEffect(() => {
+    if (benchAutoJoinRef.current) {
+      console.log('[bench] auto-join: Init');
+      initRoom();
+    }
+  }, []);
+  useEffect(() => {
+    if (benchAutoJoinRef.current && isRoomInitialized && !benchStartedRef.current) {
+      benchStartedRef.current = true;
+      console.log('[bench] auto-join: Start Call');
+      // DEBUG (test hook, lane A rows): `-samvyoActions "<sec>:<action>;..."` runs rec / recStop after the
+      // join call, each on its own timer (never awaited one after another, so two quick recStops overlap), and
+      // `-samvyoLeaveAfterS <sec>` leaves. Times count from the Start Call tap. The SDK is reached through its ref.
+      const t0 = Date.now();
+      const say = (...a) => console.log('[AUTOACT]', ...a);
+      String(Settings.get('samvyoActions') || '').split(';').map(x => x.trim()).filter(Boolean).forEach(item => {
+        const [sec, name] = item.split(':');
+        setTimeout(() => {
+          say(`t=${((Date.now() - t0) / 1000).toFixed(1)} action=${name}`);
+          const sdk = sdkInstanceRef.current;
+          let r;
+          try {
+            if (name === 'rec') r = sdk.startRecording({recordingType: String(Settings.get('samvyoRecType') || 'av')}); // DEBUG (test hook): `-samvyoRecType av|audio` (RN has only merged AV / merged audio; 'individual' is refused RRID004); default = the demo's own 'av'
+            else if (name === 'recStop') r = sdk.stopRecording();
+            else r = {success: false, reason: `unknown action ${name}`};
+          } catch (err) { say(`${name} threw: ${err && err.message}`); return; }
+          Promise.resolve(r).then(v => say(`${name} result: ${JSON.stringify(v)}`), err => say(`${name} error: ${err && err.message}`));
+        }, parseFloat(sec) * 1000);
+      });
+      const leaveAfter = parseFloat(Settings.get('samvyoLeaveAfterS') || '');
+      if (leaveAfter > 0) setTimeout(() => { console.log('[AUTOLEAVE]'); leaveRoom(); }, leaveAfter * 1000);
+      startCall();
+    }
+  }, [isRoomInitialized]);
 
   useEffect(() => {
     if (roomType === 'event') {
@@ -253,6 +322,7 @@ const App = () => {
       return;
     }
     const initialParams = {
+      ...(BENCH_SFU_MODE ? {sfuMode: BENCH_SFU_MODE} : {}), // local iOS bench only
       sessionToken,
       roomId,
       peerName,
@@ -263,6 +333,20 @@ const App = () => {
     try {
       sdkInstance = await samvyo.RNSdk.init(initialParams);
       sdkInstanceRef.current = sdkInstance;
+      // DEBUG (test hook, lane A rows): print every SDK event with its plain (string/number/bool) fields.
+      if (Platform.OS === 'ios' && String(Settings.get('samvyoAutoJoin') || '') === '1') {
+        const realEmit = sdkInstance.emit.bind(sdkInstance);
+        sdkInstance.emit = (name, ...args) => {
+          try {
+            const o = args[0];
+            const plain = o && typeof o === 'object'
+              ? Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v)))
+              : o;
+            if (!/audioLevel|activeSpeaker|stats/i.test(name)) console.log('[event]', name, JSON.stringify(plain));
+          } catch (_) {}
+          return realEmit(name, ...args);
+        };
+      }
       console.log('SDK initialized successfully', {
         sdkInstance,
       });
@@ -333,6 +417,7 @@ const App = () => {
     try {
       const roomParams = {
         ...inputParams,
+        ...(BENCH_SFU_MODE ? {sfuMode: BENCH_SFU_MODE} : {}), // local iOS bench only
         peerName,
         roomType,
         peerType: resolvedPeerType,
