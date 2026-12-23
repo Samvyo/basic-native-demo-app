@@ -2294,8 +2294,12 @@ const App = () => {
                   {isRecording ? 'Stop Recording' : 'Start Recording'}
                 </Text>
               </TouchableOpacity>
+            </View>
+          )}
 
-              {isModeratorRole && (
+          {/* Moderator controls: their own row, so the media row above keeps its four buttons. */}
+          {sdkInstanceRef.current && isModeratorRole && (
+            <View style={styles.mediaControls}>
                 <TouchableOpacity
                   style={[
                     styles.mediaButton,
@@ -2306,9 +2310,7 @@ const App = () => {
                     {roomLocked ? 'Unlock Room' : 'Lock Room'}
                   </Text>
                 </TouchableOpacity>
-              )}
 
-              {isModeratorRole && (
                 <TouchableOpacity
                   style={[
                     styles.mediaButton,
@@ -2323,7 +2325,6 @@ const App = () => {
                     {transcriptionActive ? 'Stop Transcription' : 'Start Transcription'}
                   </Text>
                 </TouchableOpacity>
-              )}
             </View>
           )}
 
