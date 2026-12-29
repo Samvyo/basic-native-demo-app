@@ -206,7 +206,7 @@ const App = () => {
   const fetchSessionToken = async () => {
     try {
       console.log('Fetching session token', {roomId});
-      const data = {roomId};
+      const data = {roomId, participantType: resolvedPeerType}; // the token grants the role we join with
       const apiUrl =
         Platform.OS === 'android'
           ? 'http://10.0.2.2:5100/api/create-session-token'
